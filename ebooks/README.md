@@ -1,0 +1,1 @@
+Put your EPUBs here (or set `EBOOKS_DIR` in `.env`). The file names have to be the same as on the e-reader: CrossPoint identifies a book by the name of its file. Only a trailing `[id]` in brackets may be missing on one side.

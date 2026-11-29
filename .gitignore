@@ -1,0 +1,10 @@
+.env
+data/
+audiobooks/
+ebooks/*
+!ebooks/README.md
+secrets/*
+!secrets/README.md
+__pycache__/
+.pytest_cache/
+.venv/

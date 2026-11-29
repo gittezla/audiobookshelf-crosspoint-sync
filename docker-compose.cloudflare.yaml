@@ -1,0 +1,17 @@
+# Optional: reach the MCP server from claude.ai (web, desktop, mobile) through the tunnel of
+# https://github.com/gittezla/nas-mcp-server. Start with:
+#   docker compose -f docker-compose.yaml -f docker-compose.cloudflare.yaml up -d
+networks:
+  edge:
+    external: true
+    name: ${CLOUDFLARED_NETWORK:-nas-mcp-server_edge}     # the network cloudflared runs in
+
+services:
+  sync:
+    environment:
+      AUTH_MODE: cloudflare
+    networks:
+      default: {}
+      backend: {}
+      edge:
+        aliases: [audiobook-sync]                         # public hostname -> http://audiobook-sync:8000

@@ -1,0 +1,143 @@
+name: audiobookshelf-crosspoint-sync
+
+# Audiobookshelf + CrossPoint Sync + Whisper + an MCP server that moves your position between audiobook and e-reader.
+# Settings come from .env (copy .env.example), secrets from the files in secrets/. See README.md.
+networks:
+  default: {}
+  backend:
+    internal: true        # no internet: the transcriber lives only here
+
+services:
+  # Runs once on every start and sets file owners. "Exited (0)" is normal.
+  fixperms:
+    image: busybox:1.37.0
+    user: "0:0"
+    restart: "no"
+    network_mode: none
+    command:
+      - sh
+      - -ec
+      - |
+        cd /proj
+        mkdir -p data/audiobookshelf/config data/audiobookshelf/metadata data/crosspoint data/transcripts data/sync secrets/run
+        chown -R ${PUID:-1000}:${PGID:-1000} data/audiobookshelf data/transcripts
+        chown -R 1000:1000 data/crosspoint
+        chown -R 10001:10001 data/sync
+        rm -f secrets/run/*
+        for s in abs_token crosspoint_password mcp_token; do
+          if [ -f secrets/$$s ]; then cp secrets/$$s secrets/run/; chmod 0600 secrets/$$s; fi
+        done
+        chown -R 10001:10001 secrets/run
+        chmod 0500 secrets/run
+        find secrets/run -type f -exec chmod 0400 {} +
+    volumes:
+      - .:/proj
+
+  # Already running your own Audiobookshelf or CrossPoint Sync? Remove that service here (and from depends_on below)
+  # and point ABS_URL or CROSSPOINT_URL in .env to yours.
+  audiobookshelf:
+    image: ghcr.io/advplyr/audiobookshelf:2.38.0
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    depends_on:
+      fixperms: {condition: service_completed_successfully}
+    environment:
+      TZ: ${TZ:-UTC}
+      PORT: "13378"
+    ports:
+      - "${BIND_IP:-127.0.0.1}:13378:13378"
+    volumes:
+      - ./data/audiobookshelf/config:/config
+      - ./data/audiobookshelf/metadata:/metadata
+      - ${AUDIOBOOKS_DIR:-./audiobooks}:/audiobooks:ro
+    networks: [default, backend]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+
+  crosspoint-sync:
+    image: ghcr.io/crosspoint-reader/crosspoint-sync:0.3.0
+    restart: unless-stopped
+    user: "1000:1000"
+    depends_on:
+      fixperms: {condition: service_completed_successfully}
+    environment:
+      TZ: ${TZ:-UTC}
+      LISTEN_ADDRESS: "::"
+      REGISTRATION_DISABLED: "${CROSSPOINT_REGISTRATION_DISABLED:-false}"   # set to true after creating your account
+    ports:
+      - "${BIND_IP:-127.0.0.1}:8098:8080"
+    volumes:
+      - ./data/crosspoint:/data
+    networks: [default, backend]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+
+  transcriber:
+    build:
+      context: ./transcriber
+      args: {WHISPER_MODEL: "${WHISPER_MODEL:-base}"}
+    image: audiobookshelf-crosspoint-sync-transcriber:${WHISPER_MODEL:-base}
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    depends_on:
+      fixperms: {condition: service_completed_successfully}
+    environment:
+      TZ: ${TZ:-UTC}
+      HOME: /tmp
+      THREADS: "${TRANSCRIBE_THREADS:-2}"
+      OMP_NUM_THREADS: "${TRANSCRIBE_THREADS:-2}"
+      PAUSE_AT_CELSIUS: "${PAUSE_AT_CELSIUS:-80}"
+      RESUME_AT_CELSIUS: "${RESUME_AT_CELSIUS:-72}"
+      PAUSE_AT_LOAD: "${PAUSE_AT_LOAD:-6}"
+      KEEP_FREE_MB: "${KEEP_FREE_MB:-900}"
+    volumes:
+      - ${AUDIOBOOKS_DIR:-./audiobooks}:/audiobooks:ro      # same path as in audiobookshelf
+      - ./data/transcripts:/data
+    networks: [backend]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: ${TRANSCRIBE_MEMORY:-1g}
+    cpus: ${TRANSCRIBE_CPUS:-1.5}
+    cpu_shares: 64            # everything else on the machine goes first
+    oom_score_adj: 800        # if memory runs out, this container goes first
+
+  sync:
+    build: ./sync
+    image: audiobookshelf-crosspoint-sync:1
+    restart: unless-stopped
+    user: "10001:10001"
+    depends_on:
+      fixperms: {condition: service_completed_successfully}
+      audiobookshelf: {condition: service_started}
+      crosspoint-sync: {condition: service_started}
+      transcriber: {condition: service_started}
+    environment:
+      TZ: ${TZ:-UTC}
+      ABS_URL: ${ABS_URL:-http://audiobookshelf:13378}
+      CROSSPOINT_URL: ${CROSSPOINT_URL:-http://crosspoint-sync:8080}
+      CROSSPOINT_USER: ${CROSSPOINT_USER:-}
+      TRANSCRIBER_URL: http://transcriber:8798
+      TRANSCRIBE: ${TRANSCRIBE:-matched}
+      DEFAULT_LANGUAGE: ${DEFAULT_LANGUAGE:-en}
+      REWIND_SECONDS: "${REWIND_SECONDS:-60}"
+      REWIND_PAGES: "${REWIND_PAGES:-1.5}"
+      AUTH_MODE: ${AUTH_MODE:-token}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-localhost:8765}
+      CF_ACCESS_TEAM_DOMAIN: ${CF_ACCESS_TEAM_DOMAIN:-}
+      CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
+      ALLOWED_EMAILS: ${ALLOWED_EMAILS:-}
+    ports:
+      - "${BIND_IP:-127.0.0.1}:8765:8000"
+    volumes:
+      - ./data/sync:/data
+      - ${EBOOKS_DIR:-./ebooks}:/ebooks:ro
+      - ./secrets/run:/run/secrets:ro
+    networks: [default, backend]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
